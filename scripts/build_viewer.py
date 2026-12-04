@@ -381,6 +381,26 @@ def metric_detail(slots, mget, fmt, year):
     return pack(metric_cands([(records(m), y) for y, m in metrics], fmt), metric_notes(metrics))
 
 
+# 列を持たない文章の項目（事業概要・枠の違い）。表の列は増やさず、右パネルとポップアップだけに出す。
+# 詳細は [候補, note, 表示セル]。候補・note は列のある項目（metric_detail）と同じ形なので、JS は同じ metricBlockData でブロックにできる。
+# 事業概要は企業ごと（companies[企業ID]）、枠の違いは枠ごと（行の slot）に置く。
+OVERVIEW_FIELD = "business_overview"
+DISTINCTION_FIELD = "slot_distinction"
+
+
+def text_fact(entries) -> list | None:
+    """entries: [(metric, 前年度か, 年度コード)] を現年→前年の順に。値も note も無ければ None（項目自体が無いデータ）。
+
+    表示セルは列のある項目と同じ優先順位（top）の先頭の値。Missing（note のみ）なら「—」。
+    """
+    detail = pack(metric_cands([(records(m), y) for m, _prev, y in entries], str),
+                  metric_notes([(y, m) for m, _prev, y in entries]))
+    if not detail:
+        return None
+    t = top([(records(m), prev) for m, prev, _y in entries])
+    return [*detail, cell(t[0]["value"], None, t[1]) if t else cell(MISSING)]
+
+
 def window_date_detail(slots, field, year):
     """全応募回の field を候補にし、window_date_cell が採用した値の先頭に印を付ける。"""
     chosen_cell = window_date_cell(slots, field)
@@ -578,7 +598,7 @@ def profile_cells(profile) -> list:
 
 
 def profile_details(profile) -> dict:
-    """企業情報の列番号 -> セル詳細。列の位置は COLUMNS 上のもの。"""
+    """企業情報の列番号 -> セル詳細。列の位置は COLUMNS 上のもの。列を持たない事業概要は項目名をキーにする。"""
     info = (profile or {}).get("basic_information") or {}
     out = {}
     for field, label, fmt in PROFILE_COLUMNS:
@@ -588,6 +608,8 @@ def profile_details(profile) -> dict:
             out[COL_INDEX[label]] = d
             if field == INDUSTRY_FIELD:
                 out.update({COL_INDEX[c]: copy.deepcopy(d) for c in INDUSTRY_POS})  # 別列と同じ object を持たせない（build_html が各セル詳細を1度ずつ添字化するため）
+    if overview := text_fact([(info.get(OVERVIEW_FIELD), False, 0)]):
+        out[OVERVIEW_FIELD] = overview
     return out
 
 
@@ -600,11 +622,14 @@ def name_cell(full: str) -> list:
     return cell(short, short, "", full)
 
 
-def slot_info(profiles, case, base, name, prev_only, cid, year) -> dict:
-    """応募枠セルのポップアップ用。この行の配属先（正式名）と、同じ枠の他の配属先、枠レベルの出典・注記。"""
+def slot_info(profiles, case, base, name, prev_only, cid, year, distinction=None) -> dict:
+    """応募枠セルのポップアップ・右パネル用。この行の配属先（正式名）と、同じ枠の他の配属先、枠レベルの出典・注記、枠の違い。
+
+    枠の違いは枠名と同じ「枠ごとの情報」。行をまとめる（merge_identical_rows）ときは比べず、まとめた行でも枠ごとに残す。
+    """
     ids = ((base.get("assignment_companies") or {}).get("company_ids")) or []
     inv = case.get("application_slot_inventory") or {}
-    return {
+    info = {
         "name": name, "year": base.get("application_year"), "prev": prev_only, "ry": year,
         "assign": company_name(profiles, cid) if cid else None,
         "others": [company_name(profiles, i) for i in ids if i != cid],
@@ -613,6 +638,9 @@ def slot_info(profiles, case, base, name, prev_only, cid, year) -> dict:
                 for r in inv.get("records") or [] if r.get("slot_name") == name],
         "note": (inv.get("note") or "").strip(),
     }
+    if distinction:
+        info[DISTINCTION_FIELD] = copy.deepcopy(distinction)  # 行ごとに別の object（build_html が各詳細を1度ずつ添字化するため）
+    return info
 
 
 def load_slot_short_names() -> dict[str, dict[str, str]]:
@@ -770,6 +798,7 @@ def _build_rows(profiles: dict[str, dict], cases: list[dict], previous=True):
             if best is not None:
                 ds[COL_INDEX["初任給"]] = copy.deepcopy(ds[COL_INDEX[DEGREES[best] + "初任給"]])  # 同じ object を共有しない（build_html が各セル詳細を1度ずつ添字化するため）
             tail += [c for cells in per_degree for c in cells]
+            distinction = text_fact([(s.get(DISTINCTION_FIELD), prev, ycode(s, year)) for s, prev in slots])
             gid = len(groups)
             groups.append({str(k): v for k, v in ds.items() if v})
             for cid in targets:
@@ -782,7 +811,7 @@ def _build_rows(profiles: dict[str, dict], cases: list[dict], previous=True):
                 if pid != pub:
                     d["pub"] = pub_name
                 d["g"], d["p"] = gid, pid
-                d["slot"] = slot_info(profiles, case, base, name, prev_only, cid, year)
+                d["slot"] = slot_info(profiles, case, base, name, prev_only, cid, year, distinction)
                 if not previous:
                     d["slot"]["src"] = [s for s in d["slot"]["src"] if s[0] == year]
                 rows.append([name_cell(assign_name), *common] + tail + profile_cells(prof) + [pub_cell, d])
@@ -848,6 +877,22 @@ def column_descriptions() -> dict[str, dict]:
         definition[deg + "固定残業代"] = [part["fixed_overtime_yen"].description]
         definition[deg + "その他"] = []
     return {c: {"short": short[c], "definition": definition[c]} for c in short}
+
+
+def item_descriptions() -> dict[str, dict]:
+    """列を持たない項目（右パネルとポップアップだけに出す）の {項目名: {"label", "short", "definition"}}。定義の正本は schemas/ の description。"""
+    return {
+        OVERVIEW_FIELD: {
+            "label": "事業概要",
+            "short": "対象企業の業界、その業界での立ち位置、同業他社との違い（1〜3文）。",
+            "definition": [BasicInformation.model_fields[OVERVIEW_FIELD].description],
+        },
+        DISTINCTION_FIELD: {
+            "label": "枠の違い",
+            "short": "同じ年度のほかの応募枠と比べた、この応募枠の違い（1〜2文）。同じ年度の枠が1つだけなら —。",
+            "definition": [ApplicationSlot.model_fields[DISTINCTION_FIELD].description],
+        },
+    }
 
 
 def load_dir(path: Path, model_class) -> tuple[list[dict], list[Path]]:
@@ -962,17 +1007,23 @@ def build_html(rows: list[list], groups: list[dict], companies: dict[str, dict],
     variants = getattr(rows, "variants", {})
     urls: dict[str, int] = {}
     notes: dict[str, int] = {}
+    def index_detail(cd):  # [候補, note, ...] の URL と note 本文を添字へ
+        for c in cd[0]:
+            c[3] = urls.setdefault(c[3], len(urls)) if c[3] else -1
+        for n in cd[1]:
+            n[1] = notes.setdefault(n[1], len(notes))
+
     for rs, gs, cs in [(rows, groups, companies), *variants.values()]:
         unify_decimals(rs, gs, cs)
         for store in [*gs, *cs.values()]:
             for cd in store.values():
-                for c in cd[0]:
-                    c[3] = urls.setdefault(c[3], len(urls)) if c[3] else -1
-                for n in cd[1]:
-                    n[1] = notes.setdefault(n[1], len(notes))
+                index_detail(cd)
         for row in rs:
             for n in row[-1].get("process_notes", []):
                 n[1] = notes.setdefault(n[1], len(notes))
+            for s in (row[-1].get("slot") or {}, *row[-1].get("slots", [])):  # 枠の違いは枠ごと（統合行は枠の数だけ）
+                if DISTINCTION_FIELD in s:
+                    index_detail(s[DISTINCTION_FIELD])
     # 共通の URL・note を添字化してから、既定（両方オン）との差分だけを持たせる。
     def store_diff(base, other):
         return {k: other.get(k) for k in base.keys() | other.keys() if base.get(k) != other.get(k)}
@@ -992,7 +1043,7 @@ def build_html(rows: list[list], groups: list[dict], companies: dict[str, dict],
         "urls": list(urls), "notes": list(notes),
         "columns": COLUMNS, "headers": [SHORT.get(c, c) for c in COLUMNS],
         "full": [f"{c}（{UNITS[c]}）" if c in UNITS else c for c in COLUMNS],
-        "desc": [desc[c] for c in COLUMNS], "numeric": sorted(NUMERIC_COLUMNS),
+        "desc": [desc[c] for c in COLUMNS], "items": item_descriptions(), "numeric": sorted(NUMERIC_COLUMNS),
         "rows": rows,
         "fold": [fold_role(c) for c in COLUMNS], "hpath": [header_path(c) for c in COLUMNS],
         "groups": groups, "companies": companies, "variants": changes,
@@ -1612,9 +1663,10 @@ function measureNotes(){
   note.dataset.expanded=String(expanded);update()})}
 function selectionTypes(r,i){if(D.fold[i][0]==='ssub')return [D.columns[i]];
  return D.columns.filter((n,j)=>D.fold[j][0]==='ssub'&&r[j][0]==='○'&&['GD','集団面接','ケース','課題','研究発表','コーディング'].includes(n))}
-function metricBlockData(r,i,cd,name=D.columns[i]){
- const cs=cd[0],chosen=cs.find(c=>c[4]),salary=D.columns[i]==='初任給'||/^(学士|修士|博士)/.test(D.columns[i]),mainSalary=salary&&D.columns[i].endsWith('初任給');
- const unit=salary?'万円/月':unitOf(i),noteLabel=n=>n.replace(/前年度/g,gradYear(r[NC].slot.ry-1)+'・前年度について').replace(/今年度/g,gradYear(r[NC].slot.ry)+'について').replace(/^企業情報$/,'企業情報について');
+// i<0 は列を持たない項目（事業概要・枠の違い）。表示セルは cell で渡す。
+function metricBlockData(r,i,cd,name=D.columns[i],cell=r[i]){
+ const col=D.columns[i]||'',cs=cd[0],chosen=cs.find(c=>c[4]),salary=col==='初任給'||/^(学士|修士|博士)/.test(col),mainSalary=salary&&col.endsWith('初任給');
+ const unit=salary?'万円/月':i<0?'':unitOf(i),noteLabel=n=>n.replace(/前年度/g,gradYear(r[NC].slot.ry-1)+'・前年度について').replace(/今年度/g,gradYear(r[NC].slot.ry)+'について').replace(/^企業情報$/,'企業情報について');
  const records=cs.map(c=>{const m=c[7]||{},extra=[];
   if(m.salary_kind){extra.push((m.salary_kind==='base_only'?'基本給のみ・':'')+'基本給 '+money(m.base_salary_yen));extra.push('固定残業代 '+money(m.fixed_overtime_yen)+(m.fixed_overtime_hours==null?'（時間：記載なし）':'（'+m.fixed_overtime_hours+'時間）'))}
   if(m.sourced_date){extra.push('募集回：'+(c[5]||'記載なし'));if(m.retrieval)extra.push(m.retrieval)}
@@ -1622,22 +1674,23 @@ function metricBlockData(r,i,cd,name=D.columns[i]){
   else if(value==='○'||value==='×')value=value==='○'?'あり':'なし';
   else if(unit&&value!=='—'&&!value.includes('万円'))value+=' '+unit;
   return {value,target:targetOf(r,c[1]),kind:SOURCE_WORDS[c[2]]||'不明',url:c[3]>=0?D.urls[c[3]]:'',chosen:!!c[4],extra}});
- let shown=r[i][0]==='—'?'—（記録なし）':txt(r[i]);if(shown==='○'||shown==='×')shown=shown==='○'?'あり':'なし';
- else if(unit&&r[i][0]!=='—')shown+=' '+unit;
- if(sv(r[i]))shown='予想 '+txt(r[i])+'（'+((chosen&&chosen[7]||{}).sourced_date||r[i][0])+' を+1年・未確定）';
- if(salary){const degree=(chosen&&chosen[7]||{}).degree||(D.columns[i]==='初任給'?view.degree:D.columns[i].slice(0,2));
-  name=(D.columns[i]==='初任給'?'初任給':D.columns[i].slice(2))+'（'+degree+'）'}
+ let shown=cell[0]==='—'?'—（記録なし）':txt(cell);if(shown==='○'||shown==='×')shown=shown==='○'?'あり':'なし';
+ else if(unit&&cell[0]!=='—')shown+=' '+unit;
+ if(sv(cell))shown='予想 '+txt(cell)+'（'+((chosen&&chosen[7]||{}).sourced_date||cell[0])+' を+1年・未確定）';
+ if(salary){const degree=(chosen&&chosen[7]||{}).degree||(col==='初任給'?view.degree:col.slice(0,2));
+  name=(col==='初任給'?'初任給':col.slice(2))+'（'+degree+'）'}
  return {name,shown,target:chosen?targetOf(r,chosen[1]):'',records,notes:cd[1].map(n=>[noteLabel(n[0]),D.notes[n[1]]])}}
 // セル種別の差はデータの組み立てだけ。専用の描画・表・カードは持たない。
 function metricBlocks(r,i){
  if(r[NC].members&&i!==1)return companyBlocks(r,i);
  if(i===1){const slots=slotsOf(r);
-  return slots.map(s=>{const yearLabel=y=>slotYear(s,y);
+  return slots.flatMap(s=>{const yearLabel=y=>slotYear(s,y);
    const picked=s.src.findIndex(x=>x[0]===s.year&&(x[2]||{}).source_kind==='official'),chosen=picked>=0?picked:s.src.findIndex(x=>x[0]===s.year);
-   return {name:'応募枠',shown:r[NC].slots?s.name:r[1][0]||'—（記録なし）',heading:slots.length>1,merged:slots.length>1,target:s.year?yearLabel(s.year):'',
+   const block={name:'応募枠',shown:r[NC].slots?s.name:r[1][0]||'—（記録なし）',heading:slots.length>1,merged:slots.length>1,target:s.year?yearLabel(s.year):'',
     extra:'配属先：'+[s.assign,...s.others].filter(Boolean).join('、'),
     records:s.src.map((x,j)=>({value:s.name,target:yearLabel(x[0]),kind:({'official':'公式','unofficial':'非公式'}[(x[2]||{}).source_kind]||'不明'),url:x[1],chosen:j===chosen,extra:[]})),
-    notes:s.note?[['応募枠の収録について',s.note]]:[]}})}
+    notes:s.note?[['応募枠の収録について',s.note]]:[]},distinction=slotDistinctionBlock(s,slots.length>1);
+   return distinction?[block,distinction]:[block]})}
  if(D.columns[i]==='選考'||D.fold[i][0]==='ssub'){
   const cd=(D.groups[r[NC].g]||{})[CI('選考')]||[[],[]],focus=selectionTypes(r,i),names=['工程',...D.columns.filter((_,j)=>D.fold[j][0]==='ssub')];
   names.sort((a,b)=>Number(focus.includes(b))-Number(focus.includes(a)));
@@ -1646,9 +1699,19 @@ function metricBlocks(r,i){
    if(n==='工程'){const c=records.find(c=>c[4]);b.shown=c?c[0]:'—（記録なし）'}
    b.heading=true;b.collapsed=focus.length?!focus.includes(n):j>0;return b})}
  return [metricBlockData(r,i,cellDetail(r,i)||[[],[]])]}
+// 列を持たない項目（事業概要・枠の違い）。詳細 [候補, note, 表示セル] を、列のある項目と同じ metricBlockData でブロックにする（専用の描画はない）。
+// 年度の言い方（28卒・前年度）は枠から決めるので、枠を行に見立てて渡す。枠の違いが無い（項目自体が無いデータ）枠にはブロックを出さない。
+const refSlot=r=>r[NC].slot||r[NC].slots[0],slotRow=s=>({[NC]:{slot:s}});
+function slotDistinctionBlock(s,multi){const f=s.slot_distinction;if(!f)return null;
+ const b=metricBlockData(slotRow(s),-1,f,'枠の違い',f[2]);
+ b.heading='枠の違い'+(multi?'：'+s.name+(s.year?'（'+slotYear(s,s.year)+'）':''):'');return b}
+function overviewBlock(r){const f=((r[NC].p&&D.companies[r[NC].p])||{}).business_overview;
+ return f?metricBlockData(slotRow(refSlot(r)),-1,f,'事業概要',f[2]):null}
 function cellPop(r,i){return p=>{const blocks=metricBlocks(r,i),selection=D.columns[i]==='選考'||D.fold[i][0]==='ssub';
  popHead(p,selection?'選考':blocks[0].name,contextOf(r),[D.desc[i].short,...D.desc[i].definition]);
  blocks.forEach(b=>renderMetricBlock(p,b))}}
+// 右パネルの、列を持たない項目のポップアップ。見出し・定義・ブロックは列のある項目と同じ popHead／renderMetricBlock。
+function itemPop(r,key,block){const it=D.items[key];return p=>{popHead(p,it.label,contextOf(r),[it.short,...it.definition]);renderMetricBlock(p,block)}}
 function renderNotes(p,notes){
  notes.forEach(n=>{const d=el('div'),label=el('div',n[0],'k');d.style.marginTop='6px';badges(label,n[2]);
   d.append(label,el('div',D.notes[n[1]],'note'));p.append(d)})}
@@ -1668,18 +1731,29 @@ function renderPanel(){
  const d=selected[NC],r=selected;
  p.append(el('h2',d.title[0]));if(d.title[1])p.append(el('div',d.title.slice(1).join(' / '),'psub'));
  if(d.pub)p.append(el('div','採用元: '+d.pub,'psub'));
+ // 1項目の行。pop があれば（値の根拠があれば）クリックでポップアップ
+ const fact=(ul,label,c,pop)=>{const li=el('li'),v=valNode(c);v.classList.add('v');
+  li.append(el('span',label,'l'),v);
+  if(pop){li.classList.add('hasd');li.title='クリックで値の根拠を表示';li.onclick=()=>openPop(li,pop)}
+  ul.append(li)};
+ const facts=(names,title,lead)=>{const ul=el('ul',undefined,'facts');
+  if(lead)lead(ul);
+  names.forEach(n=>{const i=CI(n);if(i<0)return;fact(ul,n+(unitOf(i)?'（'+unitOf(i)+'）':''),r[i],cellDetail(r,i)&&cellPop(r,i))});
+  p.append(el('h3',title),ul)};
+ // 事業概要と枠の違いは、何の会社・何の枠かを先に掴めるよう、数値より上に置く
+ const overview=overviewBlock(r),ov=((d.p&&D.companies[d.p])||{}).business_overview;
+ facts([],'概要（配属先）',ul=>fact(ul,D.items.business_overview.label,ov?ov[2]:['—'],overview&&itemPop(r,'business_overview',overview)));
+ // 枠の違いは枠ごとの文（統合行・会社行は枠の数だけ並べる）。値が無い枠は「—」
+ const slotsHere=[...new Map(slotsOf(r).map(s=>[s.name,s])).values()];
+ if(slotsHere.length){const ul=el('ul',undefined,'facts');
+  slotsHere.forEach(s=>{const f=s.slot_distinction;fact(ul,(s.cell||r[1])[0],f?f[2]:['—'],f&&itemPop(r,'slot_distinction',slotDistinctionBlock(s,false)))});
+  p.append(el('h3','枠の違い'),ul)}
  const stats=el('div',undefined,'stats');
  [['初任給',1],['平均年収'],['月残業'],['年間休日'],['有給取得'],['最初の締切']].forEach(([n,big])=>{const i=CI(n);if(i<0)return;
   const c=r[i],st=el('div',undefined,'stat'+(big?' big':'')),v=el('div',undefined,'v');
   st.append(el('div',n==='初任給'?'初任給（'+(view.degree==='最大'?'学位の最大値':view.degree)+'）':n+(unitOf(i)?'（'+unitOf(i)+'）':''),'l'));
   v.append(valNode(c));if(big&&c[0]!=='—'&&c[0]!==NE)v.append(el('span','万円/月','u'));st.append(v);stats.append(st)});
  p.append(stats);
- const facts=(names,title)=>{const ul=el('ul',undefined,'facts');
-  names.forEach(n=>{const i=CI(n);if(i<0)return;const li=el('li'),v=valNode(r[i]);v.classList.add('v');
-   li.append(el('span',n+(unitOf(i)?'（'+unitOf(i)+'）':''),'l'),v);
-   if(cellDetail(r,i)){li.classList.add('hasd');li.title='クリックで値の根拠を表示';li.onclick=()=>openPop(li,cellPop(r,i))}
-   ul.append(li)});
-  p.append(el('h3',title),ul)};
  facts(['学士初任給','修士初任給','博士初任給'],'初任給（学位別）');
  const h=el('h3','選考工程');badges(h,d.process&&d.process.marks);p.append(h);
  if(!d.process)p.append(el('div',d.mixed?'≠　枠ごとに異なります':'—','na'));

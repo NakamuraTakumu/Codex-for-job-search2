@@ -670,7 +670,7 @@ class FormatTest(unittest.TestCase):
         self.assertEqual(set(d), set(bv.COLUMNS))
         for field, label, _ in bv.PROFILE_COLUMNS:
             self.assertEqual(d[label]["definition"][0], BasicInformation.model_fields[field].description)
-        self.assertEqual(d["平均年収"]["definition"][0], "年額の平均年収。")
+        self.assertEqual(d["平均年収"]["definition"][0], "社員の平均年収（年額）。会社の給与水準を比べるために使う。")
         self.assertIn("最低額", d["学士初任給"]["definition"][0])
         self.assertIn("最も早い", d["最初の締切"]["short"])
 
@@ -1965,6 +1965,331 @@ console.log(JSON.stringify({title:d.title,pub:d.pub,mixed:d.mixed,windows:d.wind
         self.assertFalse(out["mixed"])  # 工程がどれも同じ（なし）なら、そのまま
         self.assertEqual(out["windows"], 2)
         self.assertEqual(out["sel"], "会社:甲コース／乙コース／丙別枠")
+
+
+class TextItemsTest(unittest.TestCase):
+    """列を持たない文章の項目（事業概要・枠の違い）。表の列は増やさず、右パネルとポップアップだけに出す。"""
+
+    @staticmethod
+    def overview(*records, note=None):
+        return {"records": list(records), **({"note": note} if note else {})}
+
+    @staticmethod
+    def with_overview(cid, name, metric):
+        p = profile(cid, name)
+        p["basic_information"]["business_overview"] = metric
+        return p
+
+    @staticmethod
+    def with_distinction(year, name, metric, ids=("A",), **kw):
+        sl = slot(year, list(ids), name=name, **kw)
+        if metric is not None:
+            sl["slot_distinction"] = metric
+        return sl
+
+    @staticmethod
+    def case(*slots, pub="P", year=2028):
+        return {"recruitment_year": year, "publishing_company_id": pub, "application_slots": list(slots)}
+
+    def built(self, *slots, profiles=None):
+        with mock.patch.object(bv, "load_slot_short_names", return_value={}):
+            return bv.build_rows(profiles or PROFILES, [self.case(*slots)])
+
+    @staticmethod
+    def payload_of(html):
+        return json.loads(re.search(r'<script id="data" type="application/json">(.*?)</script>', html, re.S)[1])
+
+    # --- ビルド時のデータ ---
+    def test_columns_are_not_added(self):
+        self.assertNotIn("事業概要", bv.COLUMNS)
+        self.assertNotIn("枠の違い", bv.COLUMNS)
+        profiles = {**PROFILES, "A": self.with_overview("A", "配属A", self.overview(rec("業界の説明。")))}
+        rows, _, _ = self.built(self.with_distinction(2028, "X", self.overview(rec("Xの違い。"))), profiles=profiles)
+        self.assertEqual(len(rows[0]), len(bv.COLUMNS) + 1)
+
+    def test_overview_is_a_company_detail_with_the_shared_candidate_shape_and_a_display_cell(self):
+        metric = self.overview(rec("公式の説明。"), rec("非公式の説明。", "unofficial"), note="補足 https://x.example")
+        profiles = {**PROFILES, "A": self.with_overview("A", "配属A", metric)}
+        _, _, companies = self.built(self.with_distinction(2028, "X", None), profiles=profiles)
+        cands, notes, shown = companies["A"]["business_overview"]
+        self.assertEqual([(c[0], c[1], c[2], c[3], c[4]) for c in cands],
+                         [("公式の説明。", 0, "公", "u", 1), ("非公式の説明。", 0, "非", "u", 0)])
+        self.assertEqual(notes, [["企業情報", "補足 https://x.example"]])
+        self.assertEqual(shown[0], "公式の説明。")
+        self.assertEqual(shown[:3], ["公式の説明。", None, ""])  # 表示値は優先順位（公式→非公式）の先頭。並べ替えの鍵は持たない
+
+    def test_overview_display_follows_the_official_only_modes(self):
+        metric = self.overview(rec("非公式だけの説明。", "unofficial"), note="根拠は非公式のみ")
+        profiles = {**PROFILES, "A": self.with_overview("A", "配属A", metric)}
+        rows, _, companies = self.built(self.with_distinction(2028, "X", None), profiles=profiles)
+        self.assertEqual(companies["A"]["business_overview"][2][:3], ["非公式だけの説明。", None, "非"])
+        for mode in ("00", "10"):  # 非公式をオフ
+            _, _, official = rows.variants[mode]
+            cands, notes, shown = official["A"]["business_overview"]
+            self.assertEqual((cands, shown), ([], bv.MISSING_CELL), mode)
+            self.assertEqual(notes, [["企業情報", "根拠は非公式のみ"]])
+
+    def test_missing_overview_keeps_only_the_note_and_absent_overview_leaves_nothing(self):
+        profiles = {**PROFILES, "A": self.with_overview("A", "配属A", self.overview(note="確認できなかった。"))}
+        _, _, companies = self.built(self.with_distinction(2028, "X", None), profiles=profiles)
+        self.assertEqual(companies["A"]["business_overview"], [[], [["企業情報", "確認できなかった。"]], bv.MISSING_CELL])
+        _, _, absent = self.built(self.with_distinction(2028, "X", None))
+        self.assertNotIn("business_overview", absent["A"])
+        self.assertEqual(bv.profile_details(None), {})
+
+    def test_distinction_is_slot_info_with_current_then_previous_candidates(self):
+        current = self.with_distinction(2028, "X", self.overview(rec("今年のXの違い。"), note="今年の根拠"))
+        previous = self.with_distinction(2027, "X", self.overview(rec("前年のXの違い。", "unofficial")))
+        rows, groups, _ = self.built(current, previous)
+        cands, notes, shown = rows[0][-1]["slot"]["slot_distinction"]
+        self.assertEqual([(c[0], c[1], c[2], c[4]) for c in cands],
+                         [("今年のXの違い。", 1, "公", 1), ("前年のXの違い。", 2, "非", 0)])
+        self.assertEqual(notes, [["今年度", "今年の根拠"]])
+        self.assertEqual(shown[:3], ["今年のXの違い。", None, ""])
+        self.assertTrue(all("slot_distinction" not in g for g in groups))  # 枠の違いは行の slot にだけ置く
+        # 前年度の枠だけが値を持つときは「前」、前年度をオフにすると候補から外れる
+        only_prev = self.with_distinction(2028, "X", self.overview(note="今年は書けない"))
+        rows, _, _ = self.built(only_prev, previous)
+        self.assertEqual(rows[0][-1]["slot"]["slot_distinction"][2][:3], ["前年のXの違い。", None, "前非"])
+        off = rows.variants["01"][0][0][-1]["slot"]["slot_distinction"]
+        self.assertEqual((off[0], off[2]), ([], bv.MISSING_CELL))
+
+    def test_absent_distinction_leaves_no_key(self):
+        rows, _, _ = self.built(self.with_distinction(2028, "X", None))
+        self.assertNotIn("slot_distinction", rows[0][-1]["slot"])
+
+    def test_rows_are_not_kept_apart_by_slot_distinction_and_each_slot_keeps_its_own(self):
+        slots = [self.with_distinction(2028, "X", self.overview(rec("Xは文系向け。"), note="Xの根拠")),
+                 self.with_distinction(2028, "Y", self.overview(rec("Yは理系向け。"))),
+                 self.with_distinction(2028, "Z", None)]
+        rows, groups, _ = self.built(*slots)
+        self.assertEqual(len(rows), 1)  # 値・根拠が同じ枠は、枠の違いが違っても1行
+        self.assertEqual(len(groups), 1)
+        merged = rows[0][-1]["slots"]
+        self.assertEqual([s["name"] for s in merged], ["X", "Y", "Z"])
+        self.assertEqual([s.get("slot_distinction", [[[None]]])[0][0][0] for s in merged], ["Xは文系向け。", "Yは理系向け。", None])
+        self.assertEqual(merged[0]["slot_distinction"][1], [["今年度", "Xの根拠"]])
+        for mode, (rs, _, _) in rows.variants.items():  # どの表示区分でも同じ
+            self.assertEqual(len(rs), 1, mode)
+            self.assertEqual(len(rs[0][-1]["slots"]), 3, mode)
+        # 比べる対象には入れないが、ほかのセルが違えば従来どおり別の行
+        other = self.with_distinction(2028, "W", self.overview(rec("Wは別の月給。")), salary=[(300000, "official")])
+        self.assertEqual(len(self.built(slots[0], other)[0]), 2)
+
+    def test_merge_signature_ignores_slot_distinction_in_every_mode(self):
+        slots = [self.with_distinction(2028, "X", self.overview(rec("Xの違い。"))),
+                 self.with_distinction(2028, "Y", self.overview(rec("Yの違い。")))]
+        for kind in ("rows", "variants"):
+            built = bv._build_rows(PROFILES, [self.case(*slots)])
+            rows = bv.ViewerRows(built[0])
+            rows.variants = {mode: copy.deepcopy(built) for mode in ("00", "01", "10")}
+            merged = bv.merge_identical_rows(rows, built[1], built[2])
+            self.assertEqual(len(merged[0]), 1, kind)
+
+    def test_payload_indexes_urls_and_notes_for_every_slot_and_carries_the_descriptions(self):
+        slots = [self.with_distinction(2028, "X", {"records": [{"value": "Xの違い。", "source": {"kind": "official", "url": "https://x.example"}}],
+                                                    "note": "Xの根拠"}),
+                 self.with_distinction(2028, "Y", {"records": [{"value": "Yの違い。", "source": {"kind": "unofficial", "url": "https://y.example"}}],
+                                                    "note": "Yの根拠"})]
+        profiles = {**PROFILES, "A": self.with_overview("A", "配属A", {"records": [
+            {"value": "説明。", "source": {"kind": "official", "url": "https://o.example"}}], "note": "概要の根拠"})}
+        payload = self.payload_of(bv.build_html(*self.built(*slots, profiles=profiles)))
+        resolve = lambda cd: ([payload["urls"][c[3]] for c in cd[0]], [payload["notes"][n[1]] for n in cd[1]])
+        row = payload["rows"][0][-1]
+        self.assertEqual([resolve(s["slot_distinction"]) for s in row["slots"]],
+                         [(["https://x.example"], ["Xの根拠"]), (["https://y.example"], ["Yの根拠"])])
+        self.assertEqual(resolve(row["slot"]["slot_distinction"]), (["https://x.example"], ["Xの根拠"]))
+        self.assertEqual(resolve(payload["companies"]["A"]["business_overview"]), (["https://o.example"], ["概要の根拠"]))
+        self.assertEqual(payload["items"]["business_overview"]["definition"],
+                         [bv.BasicInformation.model_fields["business_overview"].description])
+        self.assertEqual(payload["items"]["slot_distinction"]["definition"],
+                         [bv.ApplicationSlot.model_fields["slot_distinction"].description])
+        self.assertTrue(all(payload["items"][k]["label"] and payload["items"][k]["short"] for k in payload["items"]))
+
+    def test_build_html_does_not_mutate_the_inputs_with_the_new_items(self):
+        profiles = {**PROFILES, "A": self.with_overview("A", "配属A", self.overview(rec("説明。")))}
+        built = self.built(self.with_distinction(2028, "X", self.overview(rec("Xの違い。"))), profiles=profiles)
+        before = copy.deepcopy(list(built))
+        bv.build_html(*built)
+        self.assertEqual(list(built), before)
+
+    # --- JS（node）。実際の関数に最小限の DOM を与えて確かめる ---
+    @staticmethod
+    def run_panel(built, body):
+        html = bv.build_html(*built)
+        cut = lambda text, start, end: text.split(start, 1)[1].split(end, 1)[0]
+        pieces = {
+            "__PAYLOAD__": re.search(r'<script id="data" type="application/json">(.*?)</script>', html, re.S)[1],
+            "__EL__": re.search(r"function el\(t,txt,cls\)\{[^\n]+\}", html)[0],
+            "__MK__": re.search(r"const MK=[^\n]+", html)[0] + "\n" + re.search(r"const BC=[^\n]+", html)[0] + "\n"
+                      + re.search(r"function badges\(e,m\)\{[^\n]+\}", html)[0],
+            "__VNODE__": re.search(r"const SHT=[^\n]+", html)[0] + "\n" + re.search(r"function vnode\(c\)\{[^\n]+\}", html)[0],
+            "__VALNODE__": "function valNode(c){" + cut(html, "function valNode(c){", "function windowDate"),
+            "__WINDOW__": re.search(r"function windowDate\(w,k\)\{[^\n]+\}", html)[0],
+            "__REGION__": html[html.index("// --- 会社ごとの収納・展開 ---"):html.index("// --- 会社ごとの収納・展開ここまで ---")],
+            "__CELL__": "function cellDetail" + cut(html, "function cellDetail", "function safeUrl"),
+            "__SAFE__": re.search(r"function safeUrl\(u\)\{[^\n]+\}", html)[0],
+            "__POPUP__": "const SOURCE_WORDS=" + cut(html, "const SOURCE_WORDS=", "function renderNotes"),
+            "__NOTES__": "function renderNotes(p,notes){" + cut(html, "function renderNotes(p,notes){", "document.addEventListener('mousedown'"),
+            "__PANEL__": "function renderPanel(){" + cut(html, "function renderPanel(){", "// --- 行のホバー"),
+            "__BODY__": body,
+        }
+        script = r"""
+const D=__PAYLOAD__;
+const NC=D.columns.length,CI=n=>D.columns.indexOf(n),unitOf=i=>{const m=/（(.+)）$/.exec(D.full[i]);return m?m[1]:''};
+let view={previous:true,unofficial:true,shift:false,degree:'学士'},shiftOn=false;
+const sv=c=>shiftOn&&c[5]?c[5]:null,txt=c=>(sv(c)||c)[0];
+class Node{constructor(t){this.tag=t;this.children=[];this.className='';this.textContent='';this.classList={add:c=>{this.className=(this.className+' '+c).trim()}}}
+ append(...xs){this.children.push(...xs)}replaceChildren(...xs){this.children=xs}
+ cloneNode(deep){const e=new Node(this.tag);e.textContent=this.textContent;e.className=this.className;if(deep)e.children=this.children.map(c=>c.cloneNode?c.cloneNode(true):c);return e}}
+const panel=new Node('aside');
+const document={createElement:t=>new Node(t),createTextNode:s=>({text:s}),getElementById:()=>panel};
+__EL__
+__MK__
+__VNODE__
+const localStorage={getItem(){return null},setItem(){}};
+let selected=null,selCol=-1,popups=[];
+function render(){}function closePop(){}function openPop(anchor,build){popups.push([anchor,build])}
+function popHead(p,title,context,definition){p.head={title,context,definition}}
+__REGION__
+__VALNODE__
+__WINDOW__
+__CELL__
+__SAFE__
+__POPUP__
+__NOTES__
+__PANEL__
+const words=n=>typeof n==='string'?n:n.text!==undefined?n.text:(n.textContent||'')+(n.children||[]).map(words).join('');
+const walk=(n,f,out=[])=>{if(n&&n.tag&&f(n))out.push(n);(n.children||[]).forEach(c=>walk(c,f,out));return out};
+// 右パネルの節: {見出し: [[ラベル, 値, 根拠を開けるか, 値のclass]]}
+function sections(){const out={};let title=null;
+ panel.children.forEach(c=>{if(c.tag==='h3'){title=c.textContent}
+  else if(c.tag==='ul'&&c.className==='facts'&&title){out[title]=c.children.map(li=>[words(li.children[0]),words(li.children[1]),li.className.includes('hasd'),li.children[1].className])}});
+ return out}
+// li をクリックして開くポップアップ（見出し・ブロック）
+function popOf(title,label){const ul=panel.children.find((c,i)=>c.tag==='ul'&&panel.children[i-1].textContent===title),li=ul.children.find(l=>words(l.children[0])===label);
+ popups=[];li.onclick();const body=new Node('div');popups[0][1](body);
+ const block=body.children[0];
+ return {head:body.head,headings:walk(body,n=>n.tag==='h3').map(words),displayed:walk(body,n=>n.className==='displayed').map(words),
+  rows:walk(body,n=>n.tag==='tbody').flatMap(t=>t.children.map(tr=>tr.children.map(words))),
+  notes:walk(body,n=>n.className==='memo').map(m=>m.children.map(words)),blocks:body.children.length}}
+__BODY__
+"""
+        for key in [k for k in pieces if k != "__BODY__"] + ["__BODY__"]:
+            script = script.replace(key, pieces[key])
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr[-2500:]
+        return json.loads(result.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "node is required for JS checks")
+    def test_panel_and_slot_popup_show_the_items_through_the_shared_blocks(self):
+        profiles = {**PROFILES, "A": self.with_overview("A", "配属A", self.overview(
+            rec("情報通信の大手で、基盤系に強い。"), rec("別の説明。", "unofficial"), note="連結の説明 https://more.example"))}
+        slots = [self.with_distinction(2028, "X", {"records": [rec("Xは文系向けの枠。")], "note": "Xの根拠 https://x2.example"}),
+                 self.with_distinction(2028, "Y", {"records": [rec("Yは理系向けの枠。", "unofficial")]})]
+        out = self.run_panel(self.built(*slots, profiles=profiles), """
+selected=D.rows[0];renderPanel();
+const secs=sections();
+const slotPop=metricBlocks(selected,CI('応募枠')).map(b=>[b.name,b.heading,b.shown,b.target,b.merged,b.records.map(r=>[r.value,r.target,r.kind,r.url,r.chosen]),b.notes]);
+console.log(JSON.stringify({secs,overviewPop:popOf('概要（配属先）','事業概要'),xPop:popOf('枠の違い','X'),yPop:popOf('枠の違い','Y'),slotPop}))
+""")
+        self.assertEqual(out["secs"]["枠の違い"], [["X", "Xは文系向けの枠。", True, "v"], ["Y", "Yは理系向けの枠。非", True, "v"]])  # 印のバッジも他の項目と同じ
+        self.assertEqual(out["secs"]["概要（配属先）"][0], ["事業概要", "情報通信の大手で、基盤系に強い。", True, "v"])
+        # 何の会社・何の枠かを先に読めるよう、事業概要と枠の違いはパネルの最初の2節
+        self.assertEqual(list(out["secs"])[:3], ["概要（配属先）", "枠の違い", "初任給（学位別）"])
+        # 応募枠のポップアップ: 枠ごとのブロックの直後に、その枠の枠の違いのブロック
+        slot_pop = out["slotPop"]
+        self.assertEqual([(b[0], b[1], b[2]) for b in slot_pop],
+                         [("応募枠", True, "X"), ("枠の違い", "枠の違い：X（28卒）", "Xは文系向けの枠。"),
+                          ("応募枠", True, "Y"), ("枠の違い", "枠の違い：Y（28卒）", "Yは理系向けの枠。")])
+        self.assertEqual(slot_pop[1][5], [["Xは文系向けの枠。", "28卒", "公式", "u", True]])
+        self.assertEqual(slot_pop[1][6], [["28卒について", "Xの根拠 https://x2.example"]])
+        self.assertEqual(slot_pop[3][5], [["Yは理系向けの枠。", "28卒", "非公式", "u", True]])
+        # 右パネルからのポップアップ: 列のある項目と同じ見出し・定義・ブロック（値・対象・種類・出典・note）
+        x = out["xPop"]
+        self.assertEqual(x["head"]["title"], "枠の違い")
+        self.assertIn("配属A", x["head"]["context"])
+        self.assertEqual(x["head"]["definition"][1:], [bv.ApplicationSlot.model_fields["slot_distinction"].description])
+        self.assertEqual(x["displayed"], ["表示中：Xは文系向けの枠。28卒"])
+        self.assertEqual(x["rows"], [["● Xは文系向けの枠。", "28卒", "公式", "u"]])
+        self.assertEqual(x["notes"], [["28卒について", "Xの根拠 https://x2.example"]])
+        o = out["overviewPop"]
+        self.assertEqual(o["head"]["title"], "事業概要")
+        self.assertEqual(o["head"]["definition"][1:], [bv.BasicInformation.model_fields["business_overview"].description])
+        self.assertEqual(o["rows"], [["● 情報通信の大手で、基盤系に強い。", "—", "公式", "u"], ["別の説明。", "—", "非公式", "u"]])
+        self.assertEqual(o["notes"], [["企業情報について", "連結の説明 https://more.example"]])
+        self.assertEqual(o["displayed"], ["表示中：情報通信の大手で、基盤系に強い。"])
+
+    @unittest.skipUnless(shutil.which("node"), "node is required for JS checks")
+    def test_single_slot_popup_uses_a_plain_heading_and_previous_year_candidates_are_labelled(self):
+        slots = [self.with_distinction(2028, "X", {"records": [], "note": "今年は書けない"}),
+                 self.with_distinction(2027, "X", {"records": [rec("前年のXの違い。")]})]
+        out = self.run_panel(self.built(*slots), """
+selected=D.rows[0];renderPanel();
+console.log(JSON.stringify({secs:sections(),pop:popOf('枠の違い','X'),blocks:metricBlocks(selected,CI('応募枠')).map(b=>[b.name,b.heading])}))
+""")
+        self.assertEqual(out["secs"]["枠の違い"], [["X", "前年のXの違い。前", True, "v"]])
+        self.assertEqual(out["blocks"], [["応募枠", False], ["枠の違い", "枠の違い"]])
+        self.assertEqual(out["pop"]["rows"], [["● 前年のXの違い。", "27卒・前年度", "公式", "u"]])
+        self.assertEqual(out["pop"]["notes"], [["28卒について", "今年は書けない"]])
+
+    @unittest.skipUnless(shutil.which("node"), "node is required for JS checks")
+    def test_values_that_are_missing_or_absent_are_shown_like_other_items(self):
+        profiles = {**PROFILES, "A": self.with_overview("A", "配属A", self.overview(note="事業の説明が見つからない。"))}
+        slots = [self.with_distinction(2028, "X", {"records": [], "note": "同じ年度の枠が1つだけ"})]
+        out = self.run_panel(self.built(*slots, profiles=profiles), """
+selected=D.rows[0];renderPanel();
+console.log(JSON.stringify({secs:sections(),overview:popOf('概要（配属先）','事業概要'),slot:popOf('枠の違い','X')}))
+""")
+        self.assertEqual(out["secs"]["枠の違い"], [["X", "—", True, "na v"]])  # 値は「—」。note があるので根拠は開ける
+        self.assertEqual(out["secs"]["概要（配属先）"][0], ["事業概要", "—", True, "na v"])
+        for key, note in (("slot", "同じ年度の枠が1つだけ"), ("overview", "事業の説明が見つからない。")):
+            self.assertEqual(out[key]["rows"], [["—（記録なし）"]], key)
+            self.assertEqual(out[key]["displayed"], ["表示中：—（記録なし）"], key)
+            self.assertEqual(out[key]["notes"][0][1], note, key)
+        # 項目自体が無いデータ（既存データ）: 「—」で根拠は開けず、描画も壊れない。他の項目の行は従来どおり
+        out = self.run_panel(self.built(self.with_distinction(2028, "X", None)), """
+selected=D.rows[0];renderPanel();
+console.log(JSON.stringify({secs:sections(),slotPop:metricBlocks(selected,CI('応募枠')).map(b=>b.name),ov:overviewBlock(selected)}))
+""")
+        self.assertEqual(out["secs"]["枠の違い"], [["X", "—", False, "na v"]])
+        self.assertEqual(out["secs"]["概要（配属先）"][0], ["事業概要", "—", False, "na v"])
+        self.assertEqual(out["slotPop"], ["応募枠"])
+        self.assertIsNone(out["ov"])
+        self.assertIn("従業員数（人）", [x[0] for x in out["secs"]["企業情報（配属先）"]])
+
+    @unittest.skipUnless(shutil.which("node"), "node is required for JS checks")
+    def test_collapsed_company_row_shows_the_company_overview_as_is_and_every_slot_distinction(self):
+        profiles = {**PROFILES, "A": self.with_overview("A", "配属A", self.overview(rec("全社の説明。")))}
+        slots = [self.with_distinction(2028, "甲", {"records": [rec("甲は文系向け。")]}, salary=[(300000, "official")]),
+                 self.with_distinction(2028, "乙", {"records": [rec("乙は理系向け。")]}, salary=[(250000, "official")]),
+                 self.with_distinction(2028, "丙", None, salary=[(250000, "official")])]
+        out = self.run_panel(self.built(*slots, profiles=profiles), """
+const ms=D.rows.filter(r=>r[NC].p==='A'),cr=companyRow(ms);selected=cr;renderPanel();
+console.log(JSON.stringify({rows:ms.length,secs:sections(),pop:popOf('枠の違い','甲'),slotPop:metricBlocks(cr,CI('応募枠')).map(b=>[b.name,b.heading,b.shown]),
+ ov:overviewBlock(cr).shown}))
+""")
+        self.assertEqual(out["rows"], 2)  # 乙と丙は月給が同じで1行に統合、甲は別の行
+        facts = out["secs"]["枠の違い"]
+        self.assertEqual([f[:3] for f in facts], [["甲", "甲は文系向け。", True], ["乙", "乙は理系向け。", True], ["丙", "—", False]])
+        self.assertEqual(out["secs"]["概要（配属先）"][0][:3], ["事業概要", "全社の説明。", True])
+        self.assertEqual(out["ov"], "全社の説明。")
+        self.assertEqual(out["pop"]["rows"], [["● 甲は文系向け。", "28卒", "公式", "u"]])
+        self.assertEqual([(b[0], b[2]) for b in out["slotPop"]],
+                         [("応募枠", "甲"), ("枠の違い", "甲は文系向け。"), ("応募枠", "乙"), ("枠の違い", "乙は理系向け。"), ("応募枠", "丙")])
+        self.assertTrue(all(b[1] for b in out["slotPop"]))
+
+    @unittest.skipUnless(shutil.which("node"), "node is required for JS checks")
+    def test_panel_follows_the_previous_year_toggle(self):
+        slots = [self.with_distinction(2028, "X", {"records": [], "note": "今年は書けない"}),
+                 self.with_distinction(2027, "X", {"records": [rec("前年のXの違い。")]})]
+        out = self.run_panel(self.built(*slots), """
+selected=D.rows[0];renderPanel();const on=sections()['枠の違い'];
+const v=D.variants['01'];D.rows=D.rows.map((r,i)=>Object.assign([...r],(v.rows||{})[i]||{}));view.previous=false;
+selected=D.rows[0];renderPanel();console.log(JSON.stringify({on,off:sections()['枠の違い']}))
+""")
+        self.assertEqual(out["on"], [["X", "前年のXの違い。前", True, "v"]])
+        self.assertEqual(out["off"], [["X", "—", True, "na v"]])  # 前年度をオフにすると今年度の Missing（note あり）
 
 
 class EncryptionTest(unittest.TestCase):

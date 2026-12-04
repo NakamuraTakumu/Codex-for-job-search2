@@ -79,16 +79,21 @@ class ApplicationWindowsSchemaTest(unittest.TestCase):
         for field in (open_date, deadline):
             self.assertIn("応募で最初に提出するもの", field["description"])
             self.assertIn("プレエントリー", field["description"])
+            self.assertNotIn("掲載期間", field["description"])
+            self.assertIn("いつからいつまでに応募すればよいか", field["description"])
             self.assertIn("掲載期間", field["x-do_not"])
             self.assertIn("体験記", field["x-do_not"])
         self.assertIn("後の工程の日付はnoteに書く", deadline["description"])
         self.assertEqual(open_date["x-do_not"], deadline["x-do_not"])
-        # 本選考でない募集の除外は、枠と募集回で同じ文言を使う
+        # 本選考でない募集の除外は禁止事項として x-do_not だけに書き、枠と募集回で同じ文言を使う
         records = SCHEMA["$defs"]["ApplicationWindows"]["properties"]["records"]
         slots = SCHEMA["properties"]["application_slots"]
-        shared = "インターン、インターンシップ、仕事体験、オープンカンパニーなど、新卒本選考でない"
-        self.assertIn(shared + "募集や、説明会、プレエントリーの日程を募集回にしない。", records["x-do_not"])
-        self.assertIn(shared + "枠を含めない。", slots["x-do_not"])
+        for field in (records, slots):
+            self.assertNotIn("オープンカンパニー", field["description"])
+        self.assertNotIn("説明会", records["description"])
+        shared_do_not = "インターン、インターンシップ、仕事体験、オープンカンパニーなど、新卒本選考でない"
+        self.assertIn(shared_do_not + "募集や、説明会、プレエントリーの日程を募集回にしない。", records["x-do_not"])
+        self.assertIn(shared_do_not + "枠を含めない。", slots["x-do_not"])
         self.assertIn("その条件をnoteに書く", records["description"])
 
 

@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from .common_models import (
+    JUDGMENT_RECORD_RULE,
     NOTE_DESCRIPTION,
     CompanyId,
     MetricRecord,
@@ -21,6 +22,23 @@ from .common_models import (
 
 
 MetricNumber = float
+
+
+_APPLICATION_YEAR_DO_NOT = (
+    "別の年度の応募枠を対象とするsourceを使わない。年度が明記されたsourceがある項目に、"
+    "年度の記載がないsourceの値を使わない。応募受付の暦年や受付日から決めず、"
+    "募集開始年の翌年と固定して計算しない。"
+)
+_SALARY_DO_NOT = (
+    "年収換算や推定値を入れない。別募集枠の給与 source を流用しない。"
+    "下限表記や条件別の金額を records に並べない。"
+)
+_SLOT_NAME_DO_NOT = "source上で確認できない名称を作らない。"
+_WINDOW_DATE_DO_NOT = (
+    "別の募集回や応募枠の日程を流用しない。sourceの表記が示す範囲を広げたり狭めたりしない。"
+    "就活サイト・求人サイトの求人の掲載期間を使わない。"
+    "個人の選考体験記、ブログ、SNSに書かれた日付を使わない。"
+)
 
 
 class SelectionProcessStep(StrEnum):
@@ -48,9 +66,7 @@ class AssignmentCompanies(SchemaModel):
 class SelectionStep(SchemaModel):
     kind: SelectionProcessStep = Field(
         description="工程の種類。source の工程名に対応する値がない場合は other にする。",
-        json_schema_extra={
-            "x-do_not": "source の工程名を、意味が近いだけの enum 値へ置き換えない。"
-        },
+        json_schema_extra={"x-do_not": "source の工程名を、意味が近いだけの enum 値へ置き換えない。"},
     )
     label: str = Field(
         min_length=1,
@@ -65,12 +81,8 @@ class SelectionProcessStage(SchemaModel):
             "source が一つの番号や矢印などの区切りにまとめて記載した、応募者が必ず行う工程。"
             "source がその区切りへの所属を示す必須の書類提出・登録なども含め、source の記載順に並べる。"
         ),
-        json_schema_extra={
-            "x-do_not": (
-                "採用側だけが行う書類確認、採点、合否判断、結果通知を step にしない。"
-                "任意参加の説明会など、応募者が必ず行うとは限らない工程を step にしない。"
-            )
-        },
+        json_schema_extra={"x-do_not": "採用側だけが行う書類確認、採点、合否判断、結果通知を step にしない。"
+                "任意参加の説明会など、応募者が必ず行うとは限らない工程を step にしない。"},
     )
 
 
@@ -81,30 +93,23 @@ class SelectionProcessValue(SchemaModel):
             "応募者が行う選考工程を、source の記載順に、source の番号や矢印などの区切りで"
             "分けた段階の一覧。"
         ),
-        json_schema_extra={
-            "x-do_not": (
-                "source が順序や区切りを示していない工程の列挙から stage を作らない。"
-                "一般的な選考順から順序や区切りを推測しない。"
-            )
-        },
+        json_schema_extra={"x-do_not": "source が順序や区切りを示していない工程の列挙から stage を作らない。"
+                "一般的な選考順から順序や区切りを推測しない。"},
     )
 
 
 class SelectionProcess(SchemaModel):
     process: SourcedMetric[SelectionProcessValue] = Field(
         description=(
-            "応募者が行う選考工程の順序。source が工程の順序を示さない場合は Missing にする。"
-            "source が所属 stage や順序を示さない必須活動（書類提出、履修履歴登録、適性検査など）は"
-            "stage に入れず、活動名を process の note に書く。Missing の場合も同じ note に書く。"
+            "応募者が行う選考工程の順序。就活生が選考の段取りを知るために使う。"
+            "source が工程の順序を示さない場合は Missing にする。"
+            "source が所属 stage や順序を示さない必須活動（書類提出、履修履歴登録、適性検査など）は、"
+            "活動名を process の note に書く。Missing の場合も同じ note に書く。"
             "面接回数の幅など、stage で表せない事情も note に書く。"
         ),
-        json_schema_extra={
-            "x-do_not": (
-                "別募集枠専用の選考工程 source を流用しない。"
+        json_schema_extra={"x-do_not": "別募集枠専用の選考工程 source を流用しない。"
                 "順序や所属 stage が不明な活動を、便宜的な stage、末尾の stage、"
-                "単独の process record にしない。"
-            )
-        },
+                "単独の process record にしない。"},
     )
     has_web_test: SourcedMetric[bool] = Field(
         description="応募枠で、sourceがWebテストまたはオンライン受検と明示する検査があるかどうか。"
@@ -120,37 +125,25 @@ class SelectionProcess(SchemaModel):
             "応募枠で、応募者がエントリーシートまたは企業所定の応募フォームを"
             "提出する工程があるかどうか。"
         ),
-        json_schema_extra={
-            "x-do_not": (
-                "採用側だけが行う書類確認や書類選考を根拠に true にしない。"
+        json_schema_extra={"x-do_not": "採用側だけが行う書類確認や書類選考を根拠に true にしない。"
                 "小論文、作文、レポート、その他の独立して評価される記述課題は"
-                "has_written_assignment に記録する。"
-            )
-        },
+                "has_written_assignment に記録する。"},
     )
     has_written_assignment: SourcedMetric[bool] = Field(
         description=(
             "応募枠で、小論文、作文、レポート、その他の独立して評価される記述課題を"
             "応募者が提出する工程があるかどうか。"
         ),
-        json_schema_extra={
-            "x-do_not": (
-                "エントリーシートや企業所定の応募フォームの提出だけを根拠に true にしない。"
-                "採用側だけが行う書類確認や書類選考を記述課題として扱わない。"
-            )
-        },
+        json_schema_extra={"x-do_not": "エントリーシートや企業所定の応募フォームの提出だけを根拠に true にしない。"
+                "採用側だけが行う書類確認や書類選考を記述課題として扱わない。"},
     )
     has_group_discussion: SourcedMetric[bool] = Field(
-        description="応募枠でグループディスカッションがあるかどうか。候補者同士の討議・ディスカッションを指し、グループ面接や集団面接は含めない。",
-        json_schema_extra={
-            "x-do_not": "「グループ面接」「集団面接」だけを根拠に true にしない。候補者同士の討議、ディスカッション、GD が source に明記される場合だけ true にする。"
-        },
+        description="応募枠でグループディスカッションがあるかどうか。候補者同士の討議・ディスカッションを指す。",
+        json_schema_extra={"x-do_not": "「グループ面接」「集団面接」だけを根拠に true にしない。候補者同士の討議、ディスカッション、GD が source に明記される場合だけ true にする。"},
     )
     has_group_interview: SourcedMetric[bool] = Field(
-        description="応募枠でグループ面接または集団面接があるかどうか。複数候補者が同時に面接官から質問される面接形式を指し、候補者同士の討議は含めない。",
-        json_schema_extra={
-            "x-do_not": "候補者同士の討議、ディスカッション、GD を根拠に true にしない。グループディスカッションは has_group_discussion に記録する。"
-        },
+        description="応募枠でグループ面接または集団面接があるかどうか。複数候補者が同時に面接官から質問される面接形式を指す。",
+        json_schema_extra={"x-do_not": "候補者同士の討議、ディスカッション、GD を根拠に true にしない。グループディスカッションは has_group_discussion に記録する。"},
     )
     has_interview: SourcedMetric[bool] = Field(description="応募枠で面接系工程があるかどうか。個人面接、グループ面接、ケース面接などを含む。")
     has_case_interview: SourcedMetric[bool] = Field(
@@ -205,19 +198,15 @@ class SelectionProcess(SchemaModel):
         return self
 
 
-_NOT_MAIN_SELECTION = "インターン、インターンシップ、仕事体験、オープンカンパニーなど、新卒本選考でない"
+_NOT_MAIN_SELECTION_DO_NOT = "インターン、インターンシップ、仕事体験、オープンカンパニーなど、新卒本選考でない"
 _FIRST_SUBMISSION = "応募で最初に提出するもの（ES、応募フォームなど。プレエントリーやマイページ登録は含めない）"
+_WINDOW_DATE_PURPOSE = "就活生が、いつからいつまでに応募すればよいかを知るために使う。"
 _WINDOW_DATE_UNDATED = "sourceが「随時」「定員に達し次第」など日付を定めない表記の場合は Missing にする。"
 _WINDOW_DATE_RANGE_RULES = (
     "日付は DateRange（earliest, latest。各 YYYY-MM-DD）で記録し、時刻は記録しない。"
     "日まで分かる場合は earliest と latest を同じ日にする。上旬・初旬は1日〜10日、"
     "中旬は11日〜20日、下旬は21日〜その月の末日、月だけの記載はその月の1日〜末日とする。"
     "sourceに年の記載がない場合は、そのsourceが対象とする卒業年度や募集時期から年を補う。"
-)
-_WINDOW_DATE_DO_NOT = (
-    "別の募集回や応募枠の日程を流用しない。sourceの表記が示す範囲を広げたり狭めたりしない。"
-    "就活サイト・求人サイトの求人の掲載期間を使わない。"
-    "個人の選考体験記、ブログ、SNSに書かれた日付を使わない。"
 )
 
 
@@ -286,12 +275,10 @@ class SourcedDateMetric(SourcedMetric[DateRange]):
             "（決まり次第お知らせ、Coming soon等）と明示する場合に記録する。"
             "recordsは空配列とし、noteに事情を記録する。日付の記録がある場合はnull。"
         ),
-        json_schema_extra={"x-do_not": (
-            "日付の記載が見つからないだけで後日案内と推測しない。"
+        json_schema_extra={"x-do_not": "日付の記載が見つからないだけで後日案内と推測しない。"
             "随時・定員に達し次第など、日付を定めない受付条件を後日案内にしない。"
             "別の年度・応募枠・募集回についての案内を流用しない。"
-            "recordsが空でない場合に設定しない。"
-        )},
+            "recordsが空でない場合に設定しない。"},
     )
 
     @model_validator(mode="after")
@@ -315,7 +302,7 @@ class ApplicationWindow(SchemaModel):
     application_open_date: SourcedDateMetric = Field(
         description=(
             f"この募集回の応募開始日。{_FIRST_SUBMISSION}の受付が始まる日。"
-            f"{_WINDOW_DATE_UNDATED}{_WINDOW_DATE_RANGE_RULES}"
+            f"{_WINDOW_DATE_PURPOSE}{_WINDOW_DATE_UNDATED}{_WINDOW_DATE_RANGE_RULES}"
         ),
         json_schema_extra={"x-do_not": _WINDOW_DATE_DO_NOT},
     )
@@ -323,7 +310,7 @@ class ApplicationWindow(SchemaModel):
         description=(
             f"この募集回の応募締切日。{_FIRST_SUBMISSION}の締切日。"
             "適性検査の受検期限や面接日など、後の工程の日付はnoteに書く。"
-            f"{_WINDOW_DATE_UNDATED}{_WINDOW_DATE_RANGE_RULES}"
+            f"{_WINDOW_DATE_PURPOSE}{_WINDOW_DATE_UNDATED}{_WINDOW_DATE_RANGE_RULES}"
         ),
         json_schema_extra={"x-do_not": _WINDOW_DATE_DO_NOT},
     )
@@ -362,9 +349,7 @@ class ApplicationWindows(SchemaModel):
             "該当する日付のannounced_laterにsourceとretrievalを保持する。"
             "募集回自体を確認できない（Missing）場合は空配列にする。"
         ),
-        json_schema_extra={
-            "x-do_not": _NOT_MAIN_SELECTION + "募集や、説明会、プレエントリーの日程を募集回にしない。"
-        },
+        json_schema_extra={"x-do_not": _NOT_MAIN_SELECTION_DO_NOT + "募集や、説明会、プレエントリーの日程を募集回にしない。"},
     )
     note: str | None = Field(default=None, description=NOTE_DESCRIPTION)
 
@@ -390,15 +375,11 @@ _APPLICATION_YEAR_DESCRIPTION = (
     "ない項目に限ってどちらの年度の枠にも使ってよい。使った場合はnoteに書く。"
     "卒業予定年または入社年が異なる同名の応募枠は、別のApplicationSlotとして保持する。"
 )
-_APPLICATION_YEAR_DO_NOT = (
-    "別の年度の応募枠を対象とするsourceを使わない。年度が明記されたsourceがある項目に、"
-    "年度の記載がないsourceの値を使わない。応募受付の暦年や受付日から決めず、"
-    "募集開始年の翌年と固定して計算しない。"
-)
 _SALARY_SCOPE = (
     "形式化するのは月給額・基本給・固定残業代で、それ以外の手当、年俸制、"
     "条件による金額差などはnoteに書く。"
 )
+_SALARY_PURPOSE = "応募枠どうしで初任給を比べるために使う。"
 _SALARY_MULTIPLE_AMOUNTS = (
     "「～」などの下限表記や、勤務地・コースなどの条件で金額が複数ある場合は、"
     "最低額を記録し、詳細をnoteに書く。"
@@ -412,10 +393,6 @@ _SALARY_DEGREE_MAPPING = (
     "示されている場合、他の学歴には記録しない。"
 )
 _SALARY_DESCRIPTION_TAIL = _SALARY_SCOPE + _SALARY_MULTIPLE_AMOUNTS + _SALARY_DEGREE_MAPPING
-_SALARY_DO_NOT = (
-    "年収換算や推定値を入れない。別募集枠の給与 source を流用しない。"
-    "下限表記や条件別の金額を records に並べない。"
-)
 
 
 class StartingSalary(SchemaModel):
@@ -430,23 +407,15 @@ class StartingSalary(SchemaModel):
             "固定手当）が示されていれば、その合計を入れ、内訳をnoteに書く。"
             "基本給しか示されていなければ null。"
         ),
-        json_schema_extra={
-            "x-do_not": (
-                "通勤手当、住宅・家族手当、一部の人だけが受け取る地域手当など、個人の条件で"
+        json_schema_extra={"x-do_not": "通勤手当、住宅・家族手当、一部の人だけが受け取る地域手当など、個人の条件で"
                 "変わる手当や実費精算を合計に加えない。一時金・賞与を加えない。"
-                "基本給だけから合計を計算しない。"
-            )
-        },
+                "基本給だけから合計を計算しない。"},
     )
     base_salary_yen: MetricNumber | None = Field(
         default=None,
         description="sourceが基本給（基本月額・本給）として明示する月額。月給額の内訳。記載がなければ null。",
-        json_schema_extra={
-            "x-do_not": (
-                "内訳のない月給額を基本給として入れない。月給額から固定残業代や手当を"
-                "差し引いて計算しない。"
-            )
-        },
+        json_schema_extra={"x-do_not": "内訳のない月給額を基本給として入れない。月給額から固定残業代や手当を"
+                "差し引いて計算しない。"},
     )
     fixed_overtime_yen: MetricNumber | None = Field(
         default=None,
@@ -462,9 +431,6 @@ class StartingSalary(SchemaModel):
         if self.monthly_total_yen is None and self.base_salary_yen is None:
             raise ValueError("starting salary requires monthly_total_yen or base_salary_yen")
         return self
-
-
-_SLOT_NAME_DO_NOT = "source上で確認できない名称を作らない。"
 
 
 
@@ -484,21 +450,19 @@ class ApplicationSlot(SchemaModel):
             "この応募枠の日程を募集回ごとに保持する。早期選考、通常選考、複数回の締切がある場合は、"
             "それぞれを別の募集回にする。"
         ),
-        json_schema_extra={
-            "x-do_not": "日程だけが異なる募集回を別のApplicationSlotとして重複作成しない。"
-        },
+        json_schema_extra={"x-do_not": "日程だけが異なる募集回を別のApplicationSlotとして重複作成しない。"},
     )
     assignment_companies: AssignmentCompanies
     starting_salary: SourcedMetric[StartingSalary] = Field(
-        description="応募枠の学士月額初任給。" + _SALARY_DESCRIPTION_TAIL,
+        description="応募枠の学士月額初任給。" + _SALARY_PURPOSE + _SALARY_DESCRIPTION_TAIL,
         json_schema_extra={"x-do_not": _SALARY_DO_NOT},
     )
     starting_salary_master: SourcedMetric[StartingSalary] = Field(
-        description="応募枠の修士月額初任給。" + _SALARY_DESCRIPTION_TAIL,
+        description="応募枠の修士月額初任給。" + _SALARY_PURPOSE + _SALARY_DESCRIPTION_TAIL,
         json_schema_extra={"x-do_not": _SALARY_DO_NOT},
     )
     starting_salary_doctor: SourcedMetric[StartingSalary] = Field(
-        description="応募枠の博士月額初任給。" + _SALARY_DESCRIPTION_TAIL,
+        description="応募枠の博士月額初任給。" + _SALARY_PURPOSE + _SALARY_DESCRIPTION_TAIL,
         json_schema_extra={"x-do_not": _SALARY_DO_NOT},
     )
     has_remote_work: SourcedMetric[bool] = Field(
@@ -510,10 +474,22 @@ class ApplicationSlot(SchemaModel):
     )
     selection_process: SelectionProcess = Field(
         description=(
-            "応募枠の選考プロセスと各工程の有無をまとめる scope。各工程の有無は、"
+            "応募枠の選考の流れと各工程の有無。各工程の有無は、就活生が対策の要る工程"
+            "（Webテスト、グループディスカッションなど）で応募枠を絞り込むために使う。"
             "応募枠の選考フローを示すsourceにその工程が含まれない場合、またはsource"
             "（非公式を含む）がその工程がないと明言する場合に false とする。"
         )
+    )
+    # 既存データの再調査が済むまでは省略可。新しい出力では調査ジョブの出力検査が必須にする。
+    slot_distinction: SourcedMetric[str] | None = Field(
+        default=None,
+        description=(
+            "就活生が、同じ会社のどの応募枠に応募するかを選ぶための説明。同じ年度のほかの応募枠と"
+            "比べて、仕事の中身、勤務地や転勤、応募資格、選考ルートなど、この枠ならではの違いを"
+            "1〜2文（80字以内）で書く。同じ年度の応募枠が1つだけの場合はMissingにし、"
+            "そのことをnoteに書く。"
+            + JUDGMENT_RECORD_RULE
+        ),
     )
 
 
@@ -582,17 +558,16 @@ class RecruitmentCase(SchemaModel):
             "対象年度と前年度について、どの新卒本選考の応募枠が存在すると"
             "確認したかをsource付きで保持する探索結果の正本。"
         ),
-        json_schema_extra={
-            "x-do_not": (
-                "application_slotsから名前を機械生成してsourceを後付けしない。"
+        json_schema_extra={"x-do_not": "application_slotsから名前を機械生成してsourceを後付けしない。"
                 "詳細metricが見つかったことだけを根拠にidentityを追加しない。"
-                "前年度のidentityを対象年度へ複製しない。"
-            )
-        },
+                "前年度のidentityを対象年度へ複製しない。"},
     )
     application_slots: list[ApplicationSlot] = Field(
         description=(
-            "新卒本選考の応募枠の一覧。応募枠は次のように分ける。"
+            "新卒本選考の応募枠の一覧。各応募枠の項目には、"
+            "その応募枠（年度を含む）についての値を入れる。応募枠に固有の記述がなく、"
+            "会社全体や同じ年度の全枠に共通する記述しかない項目は、それを使ってよい。"
+            "応募枠は次のように分ける。"
             "応募（エントリー）が別の募集区分は別の応募枠にする。同じ応募でも、待遇、"
             "応募資格、勤務地・雇用範囲、選考工程、採用主体などの採用条件が独立して"
             "設定される募集区分は別の応募枠にする。国内選考と海外選考のように選考工程が"
@@ -608,13 +583,9 @@ class RecruitmentCase(SchemaModel):
             "応募枠を確認できなかった場合は空配列にする。成果物が存在しない"
             "調査未実施状態とは区別する。"
         ),
-        json_schema_extra={
-            "x-do_not": (
-                _NOT_MAIN_SELECTION + "枠を含めない。別の年度の応募枠を対象とするsourceの値を使わない。"
+        json_schema_extra={"x-do_not": _NOT_MAIN_SELECTION_DO_NOT + "枠を含めない。別の年度の応募枠を対象とするsourceの値を使わない。"
                 "枠名や詳細を確認できない募集予告からslotを推測で作らない。"
-                "応募が別の募集区分を1つのslotにまとめない。"
-            )
-        },
+                "応募が別の募集区分を1つのslotにまとめない。"},
     )
 
     @model_validator(mode="after")

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from schemas.recruitment_case_models import ApplicationSlot
+from schemas.recruitment_case_models import ApplicationSlot, RecruitmentCase
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -150,10 +150,110 @@ class RecruitmentCaseValidateOutputTests(unittest.TestCase):
                     "starting_salary_master": self._missing_metric(),
                     "starting_salary_doctor": self._missing_metric(),
                     "has_remote_work": self._missing_metric(),
+                    "slot_distinction": self._missing_metric("同じ年度の応募枠が1つだけのため、比べる枠がない。"),
                     "selection_process": self._base_selection_process(),
                 }
             ],
         }
+
+    # --- 枠の違い（slot_distinction）: 判定・要約の項目。新しい出力では項目が必須で、record は1件以下 ---
+
+    def test_slot_distinction_one_record_passes(self):
+        payload = self._base_payload()
+        payload["application_slots"][0]["slot_distinction"] = self._found_metric("研究職向けの枠で、専攻を問う。")
+
+        proc = self._run_validator(payload)
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_slot_distinction_missing_with_note_passes(self):
+        payload = self._base_payload()
+        self.assertEqual(payload["application_slots"][0]["slot_distinction"]["records"], [])
+
+        proc = self._run_validator(payload)
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_slot_distinction_absent_fails_with_slot_and_how_to_fix(self):
+        payload = self._base_payload()
+        del payload["application_slots"][0]["slot_distinction"]
+
+        proc = self._run_validator(payload)
+
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("application_slots[0]", proc.stderr)
+        self.assertIn("slot_name='総合職'", proc.stderr)
+        self.assertIn("slot_distinction is missing", proc.stderr)
+        self.assertIn("new output must include this field", proc.stderr)
+        self.assertIn('{"records": [], "note"', proc.stderr)
+
+    def test_slot_distinction_explicit_null_fails_like_absent(self):
+        payload = self._base_payload()
+        payload["application_slots"][0]["slot_distinction"] = None
+
+        proc = self._run_validator(payload)
+
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("slot_distinction is missing", proc.stderr)
+
+    def test_slot_distinction_two_records_fail_with_how_to_fix(self):
+        payload = self._base_payload()
+        first = self._found_metric("一つ目の説明。")["records"][0]
+        second = self._found_metric("二つ目の説明。", url="https://example.com/other")["records"][0]
+        payload["application_slots"][0]["slot_distinction"] = {"records": [first, second]}
+
+        proc = self._run_validator(payload)
+
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("slot_distinction must have at most one record (got 2)", proc.stderr)
+        self.assertIn("main basis in source", proc.stderr)
+        self.assertIn("other sources in note", proc.stderr)
+
+    def test_slot_distinction_missing_without_note_is_rejected_by_the_model(self):
+        payload = self._base_payload()
+        payload["application_slots"][0]["slot_distinction"] = {"records": []}
+
+        proc = self._run_validator(payload)
+
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("schema validation failed", proc.stderr)
+
+    def test_every_slot_is_checked_and_all_problems_are_reported_together(self):
+        payload = self._base_payload()
+        second = copy.deepcopy(payload["application_slots"][0])
+        second["slot_name"] = "技術職"
+        del second["slot_distinction"]
+        third = copy.deepcopy(payload["application_slots"][0])
+        third["slot_name"] = "研究職"
+        payload["application_slot_inventory"] = self._found_slot_inventory(
+            (2028, "総合職"), (2028, "技術職"), (2028, "研究職"))
+        record = self._found_metric("説明。")["records"][0]
+        third["slot_distinction"] = {"records": [record, {**record, "source": {"kind": "official", "url": "https://example.com/x"}}]}
+        payload["application_slots"] += [second, third]
+
+        proc = self._run_validator(payload)
+
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertNotIn("application_slots[0]", proc.stderr)
+        self.assertIn("application_slots[1] (slot_name='技術職'", proc.stderr)
+        self.assertIn("application_slots[2] (slot_name='研究職'", proc.stderr)
+
+    def test_existing_data_without_slot_distinction_still_loads(self):
+        payload = self._base_payload()
+        del payload["application_slots"][0]["slot_distinction"]
+
+        case = RecruitmentCase.model_validate(payload)
+
+        self.assertIsNone(case.application_slots[0].slot_distinction)
+
+    def test_slot_distinction_is_in_the_json_schema_with_its_rule(self):
+        properties = RecruitmentCase.model_json_schema()["$defs"]["ApplicationSlot"]["properties"]
+
+        self.assertIn("slot_distinction", properties)
+        self.assertIn("recordは1件にまとめ", properties["slot_distinction"]["description"])
+        self.assertIn("Missing", properties["slot_distinction"]["description"])
+        self.assertIn("選ぶための説明", properties["slot_distinction"]["description"])
+
 
     def test_selection_activity_recording_rules_exposed_in_json_schema(self):
         from schemas.recruitment_case_models import RecruitmentCase
@@ -172,13 +272,15 @@ class RecruitmentCaseValidateOutputTests(unittest.TestCase):
         )
         RecruitmentCase.model_validate(data)
 
-    def test_application_slots_x_do_not_contains_non_main_flow_exclusion(self):
+    def test_application_slots_scope_main_selection_and_own_slot_values(self):
         from schemas.recruitment_case_models import RecruitmentCase
 
         json_schema = RecruitmentCase.model_json_schema()
         application_slots = json_schema["properties"]["application_slots"]
 
-        self.assertIn("x-do_not", application_slots)
+        # 除外は禁止事項として x-do_not だけに書き、description には意味だけを書く
+        self.assertNotIn("インターン", application_slots["description"])
+        self.assertIn("その応募枠（年度を含む）についての値", application_slots["description"])
         self.assertIn("インターン", application_slots["x-do_not"])
         self.assertIn("別の年度の応募枠を対象とするsourceの値を使わない", application_slots["x-do_not"])
 
@@ -195,7 +297,7 @@ class RecruitmentCaseValidateOutputTests(unittest.TestCase):
             self.assertIn("application_slots", slot_name["description"])
             self.assertNotIn("希望職種", slot_name["description"])
 
-    def test_application_year_forbids_cross_year_source_mixing(self):
+    def test_application_year_is_shared_by_slot_and_identity(self):
         from schemas.recruitment_case_models import RecruitmentCase
 
         json_schema = RecruitmentCase.model_json_schema()
@@ -206,9 +308,9 @@ class RecruitmentCaseValidateOutputTests(unittest.TestCase):
         ]["application_year"]
 
         self.assertEqual(application_year["description"], identity_year["description"])
-        self.assertEqual(application_year["x-do_not"], identity_year["x-do_not"])
         self.assertIn("卒業予定年兼入社年", application_year["description"])
-        self.assertIn("x-do_not", application_year)
+        self.assertIn("sourceが示す年度", application_year["description"])
+        self.assertEqual(application_year["x-do_not"], identity_year["x-do_not"])
         self.assertIn("別の年度の応募枠を対象とするsourceを使わない", application_year["x-do_not"])
         self.assertIn("応募受付", application_year["x-do_not"])
         self.assertIn("翌年", application_year["x-do_not"])
@@ -968,6 +1070,7 @@ class RecruitmentCaseValidateOutputTests(unittest.TestCase):
                 "research_output_publication_presence": self._found_metric(True, url="https://example.com/rd"),
                 "industry_academia_collaboration_presence": self._missing_metric(),
                 "industry_classification_codes": self._found_metric(["E_manufacturing"], url="https://example.com/ir"),
+                "business_overview": self._found_metric("自動車の製造・販売。業界最大手。", url="https://example.com/ir"),
             },
         }
 

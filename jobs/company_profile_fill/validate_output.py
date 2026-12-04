@@ -12,7 +12,7 @@ if str(WORKSPACE_ROOT) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_ROOT))
 
 from jobs.common.output_paths import COMPANY_PROFILE_OUTPUT_PATH
-from jobs.common.validator_helpers import load_collected_output_file
+from jobs.common.validator_helpers import judgment_record_error, load_collected_output_file
 from schemas.company_profile_models import CompanyProfile
 
 
@@ -50,15 +50,37 @@ def validate_company_profile_output(
             f"expected {expected_legal_name!r}, got {company_profile.legal_name!r}"
         )
 
-    # 業種は判定結果なので record は常に1件（空や複数の record を新しい出力で作らせない）。
-    # 既存データの再調査が済んだら CompanyProfile の validator へ移し、ここからは外す。
-    industry_records = company_profile.basic_information.industry_classification_codes.records
-    if len(industry_records) != 1:
-        raise ValueError(
-            "industry_classification_codes must have exactly one record "
-            f"(got {len(industry_records)}): merge the judgment into one record, "
-            "and use T_unclassifiable when the business cannot be confirmed"
+    # 判定・要約の項目（schemas/common_models.py の JUDGMENT_RECORD_RULE）は、根拠を1件の record にまとめさせる。
+    # - 業種: 確認できなくても T_unclassifiable で1件にできるので、ちょうど1件。
+    # - 事業概要: 書けないときは Missing（0件、note は SourcedMetric が必須にする）もあるので、1件以下。
+    # business_overview は既存データに無いため、モデルでは省略可（default=None）にしてあり、
+    # 新しい出力でだけここで項目を必須にする。
+    # 既存データの再調査が済んだら、business_overview を必須にして（default を外す）、
+    # record 数の検査とあわせて CompanyProfile の validator へ移し、ここからは外す。
+    info = company_profile.basic_information
+    errors = [
+        error
+        for error in (
+            judgment_record_error(
+                info.industry_classification_codes,
+                "basic_information.industry_classification_codes",
+                exactly_one=True,
+                empty_hint="use T_unclassifiable when the business cannot be confirmed",
+            ),
+            judgment_record_error(
+                info.business_overview,
+                "basic_information.business_overview",
+                missing_hint=(
+                    "Add it as one record whose value is 1-3 sentences on the industry, the company's "
+                    "position in it and how it differs from its peers; if that cannot be confirmed "
+                    'from public sources, use {"records": [], "note": "<why>"}.'
+                ),
+            ),
         )
+        if error
+    ]
+    if errors:
+        raise ValueError("\n".join(errors))
 
 
 def main(argv: list[str]) -> int:

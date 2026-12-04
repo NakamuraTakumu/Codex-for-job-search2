@@ -32,7 +32,8 @@ class SourceKind(StrEnum):
 class Source(SchemaModel):
     kind: SourceKind = Field(
         description=(
-            "情報源が公式か非公式か。掲載先サイトではなく、情報の発信・管理主体で判断する。"
+            "情報源が公式か非公式か。読み手が値の確かさを見分けるために使う。"
+            "掲載先サイトではなく、情報の発信・管理主体で判断する。"
             " official は次の2つを指す。(1) 企業本人、企業グループ、採用主体、IR 発信主体などが"
             "発信・管理する情報。就活サイト上の企業掲載ページや募集情報のように、掲載先が"
             "第三者でも企業本人が記載・管理していれば official とする。(2) 法令に基づく開示・"
@@ -79,6 +80,12 @@ NOTE_DESCRIPTION = (
 )
 
 
+JUDGMENT_RECORD_RULE = (
+    "この項目は複数のsourceをまとめた判断・要約なので、sourceの種類にかかわらずrecordは1件にまとめ、"
+    "主な根拠をsourceにし、ほかの根拠のURLをnoteに書く。"
+)
+
+
 def require_note_when_empty(items, note) -> None:
     """Missing metrics must explain themselves in note."""
     if not items and not (note and note.strip()):
@@ -88,22 +95,22 @@ def require_note_when_empty(items, note) -> None:
 class MetricRecord(SchemaModel, Generic[T]):
     value: T = Field(
         description=(
-            "見つかった値。source 上の値を、項目が定める単位、書式、列挙値へ正規化して入れる。"
-            "万円、億円などの単位表記を項目の単位へ直すことは正規化に含む。"
+            "見つかった値。source 上の値を、項目が定める単位、書式、列挙値へ直して入れる"
+            "（万円、億円などを項目の単位へ直すことを含む）。source の値をそのまま使えない場合は、"
+            "意味を変えない範囲で計算してよく、そのときは元の値と計算を note に書く。"
         ),
-        json_schema_extra={
-            "x-do_not": (
-                "要約、推測、類推で作った値や、月額と年額の換算、合算など source にない値を"
-                "計算した値は入れない。"
-            )
-        },
+        json_schema_extra={"x-do_not": "要約、推測、類推で作った値や、元の値と計算を note に書いていない"
+                "計算値は入れない。"},
     )
     source: Source = Field(description="value の直接根拠となる情報源。")
 
 
 class SourcedMetric(SchemaModel, Generic[T]):
     records: list[MetricRecord[T]] = Field(
-        description="値と直接根拠の一覧。値がない（Missing）場合は空配列にする。",
+        description=(
+            "値と根拠の一覧。公式・非公式を問わず、見つかった値を source ごとに1件ずつ入れる。"
+            "値が見つからない（Missing）場合は空配列にする。"
+        ),
         json_schema_extra={"x-do_not": "同じ URL の source を根拠に異なる値を並べない。"},
     )
     note: str | None = Field(default=None, description=NOTE_DESCRIPTION)

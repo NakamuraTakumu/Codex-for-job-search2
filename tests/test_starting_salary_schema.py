@@ -33,6 +33,11 @@ class StartingSalarySchemaTest(unittest.TestCase):
         d = SCHEMA["$defs"]["StartingSalary"]["description"]
         self.assertTrue(d.startswith("1つの応募枠・1つの学歴についてsourceが示す月額初任給。"))
 
+    def test_purpose_stated_once_per_degree_field(self):
+        hits = texts_with("初任給を比べるために使う")
+        self.assertEqual(sorted(h[0].split("/")[-1] for h in hits), sorted(SALARY_FIELDS))
+        self.assertTrue(all(h[1] == "description" for h in hits))
+
     def test_estimate_prohibition_only_at_slot_level(self):
         hits = texts_with("推定値")
         self.assertEqual(sorted(h[1] for h in hits), ["x-do_not"] * 3)

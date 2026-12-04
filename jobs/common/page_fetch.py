@@ -520,12 +520,16 @@ def _persist(result: dict, body: bytes, text: str):
             fcntl.flock(log.fileno(), fcntl.LOCK_UN)
 
 
-def fetch_page(url: str) -> str:
-    """Fetch one public page on this host and return JSON; never throw to a model."""
-    return _fetch_page(url)
+def fetch_page(url: str, render: bool = False) -> str:
+    """Fetch one public page on this host and return JSON; never throw to a model.
+
+    HTML is rendered in a browser when its static visible text is empty, or when
+    ``render`` is true: the caller asks for it after seeing that the static text
+    lacks the content the page should have (a JavaScript-built page)."""
+    return _fetch_page(url, render=render)
 
 
-def _fetch_page(url: str, context: dict | None = None) -> str:
+def _fetch_page(url: str, context: dict | None = None, *, render: bool = False) -> str:
     attempted_at = datetime.now(timezone.utc).isoformat()
     result = dict(ok=False, status=None, requested_url=url, final_url=url,
                   fetched_at=None, content_type=None, raw_path=None, text_path=None,
@@ -555,7 +559,7 @@ def _fetch_page(url: str, context: dict | None = None) -> str:
         if _is_challenge(text, body):
             raise ValueError("bot challenge detected; no bypass attempted")
         mime = result["content_type"].split(";", 1)[0].strip().lower()
-        if not text.strip() and mime in {"text/html", "application/xhtml+xml"}:
+        if (render or not text.strip()) and mime in {"text/html", "application/xhtml+xml"}:
             body, text, final_url = _render_page(result["final_url"])
             if final_url != result["final_url"]:
                 final_allowed = _robots_allowed(final_url)
@@ -612,7 +616,7 @@ class JobPageFetcher:
         self._successes: dict[str, dict] = {}
         self._lock = threading.RLock()
 
-    def fetch_page(self, url: str) -> str:
+    def fetch_page(self, url: str, render: bool = False) -> str:
         with self._lock:
             if self.calls >= self.cap:
                 result = dict(ok=False, status=None, requested_url=url,
@@ -628,18 +632,26 @@ class JobPageFetcher:
             self.calls += 1
             # Successful evidence is immutable within a job. A later failing
             # call cannot replace a fresh snapshot with an older manual/cache copy.
+            # The one upgrade is a render request for a success that was not
+            # browser-rendered; it replaces the cache only when it succeeds.
             try:
                 key = source_url_identity(url)
             except (ValueError, TypeError):
                 key = repr(url)
-            if key in self._successes:
+            cached = self._successes.get(key)
+            if cached is not None and not (render and not cached.get("browser_rendered")):
                 try:
                     checked_target(url)  # cache identity must not bypass URL/SSRF guards
                 except (ValueError, OSError):
                     return _fetch_page(url, self.context)
-                return json.dumps(self._successes[key], ensure_ascii=False)
-            raw = _fetch_page(url, self.context)
+                return json.dumps(cached, ensure_ascii=False)
+            raw = _fetch_page(url, self.context, render=render)
             result = json.loads(raw)
+            if cached is not None and not (result["ok"] and result.get("browser_rendered")):
+                # A failed render request (including a manual-snapshot fallback)
+                # leaves the job's earlier live snapshot as its evidence.
+                error = result.get("live_error") or result.get("error") or "page was not rendered"
+                return json.dumps({**cached, "render_error": error}, ensure_ascii=False)
             if result["ok"]:
                 for alias in (result["requested_url"], result["final_url"]):
                     self.successful_urls.add(alias)

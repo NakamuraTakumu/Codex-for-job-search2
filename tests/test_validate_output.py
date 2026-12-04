@@ -56,6 +56,7 @@ class ValidateOutputTests(unittest.TestCase):
                 "industry_classification_codes": self._found_metric(
                     ["G_information_communications"]
                 ),
+                "business_overview": self._found_metric("情報通信業。大手の一角で、ITサービスに強みがある。"),
             },
         }
 
@@ -222,6 +223,91 @@ class ValidateOutputTests(unittest.TestCase):
 
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("exactly one record", proc.stderr)
+
+    # --- 判定・要約の項目（業種・事業概要）: record の数と、新しい出力での項目の有無 ---
+
+    def test_business_overview_one_record_passes(self):
+        proc = self._run_validator(self._base_payload())
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_business_overview_missing_with_note_passes(self):
+        payload = self._base_payload()
+        payload["basic_information"]["business_overview"] = self._missing_metric("事業を説明する公開情報がなかった。")
+
+        proc = self._run_validator(payload)
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_business_overview_absent_fails_with_how_to_fix(self):
+        payload = self._base_payload()
+        del payload["basic_information"]["business_overview"]
+
+        proc = self._run_validator(payload)
+
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("basic_information.business_overview is missing", proc.stderr)
+        self.assertIn("new output must include this field", proc.stderr)
+        self.assertIn('{"records": [], "note"', proc.stderr)
+
+    def test_business_overview_explicit_null_fails_like_absent(self):
+        payload = self._base_payload()
+        payload["basic_information"]["business_overview"] = None
+
+        proc = self._run_validator(payload)
+
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("basic_information.business_overview is missing", proc.stderr)
+
+    def test_business_overview_two_records_fail_with_how_to_fix(self):
+        payload = self._base_payload()
+        first = self._found_metric("一つ目の説明。")["records"][0]
+        second = self._found_metric("二つ目の説明。", url="https://example.com/other")["records"][0]
+        payload["basic_information"]["business_overview"] = {"records": [first, second]}
+
+        proc = self._run_validator(payload)
+
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("business_overview must have at most one record (got 2)", proc.stderr)
+        self.assertIn("main basis in source", proc.stderr)
+        self.assertIn("other sources in note", proc.stderr)
+
+    def test_business_overview_missing_without_note_is_rejected_by_the_model(self):
+        payload = self._base_payload()
+        payload["basic_information"]["business_overview"] = {"records": []}
+
+        proc = self._run_validator(payload)
+
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("schema validation failed", proc.stderr)
+
+    def test_industry_and_overview_problems_are_reported_together(self):
+        payload = self._base_payload()
+        payload["basic_information"]["industry_classification_codes"] = self._missing_metric()
+        del payload["basic_information"]["business_overview"]
+
+        proc = self._run_validator(payload)
+
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("industry_classification_codes must have exactly one record (got 0)", proc.stderr)
+        self.assertIn("T_unclassifiable", proc.stderr)
+        self.assertIn("business_overview is missing", proc.stderr)
+
+    def test_existing_data_without_business_overview_still_loads(self):
+        payload = self._base_payload()
+        del payload["basic_information"]["business_overview"]
+
+        profile = CompanyProfile.model_validate(payload)
+
+        self.assertIsNone(profile.basic_information.business_overview)
+
+    def test_business_overview_is_in_the_json_schema_with_its_rule(self):
+        properties = CompanyProfile.model_json_schema()["$defs"]["BasicInformation"]["properties"]
+
+        self.assertIn("business_overview", properties)
+        self.assertIn("recordは1件にまとめ", properties["business_overview"]["description"])
+        self.assertIn("recordは1件にまとめ", properties["industry_classification_codes"]["description"])
+
 
 if __name__ == "__main__":
     unittest.main()

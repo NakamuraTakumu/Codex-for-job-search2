@@ -102,7 +102,10 @@ class AnnouncedLaterSchemaTests(unittest.TestCase):
         field = schema["$defs"]["SourcedDateMetric"]["properties"]["announced_later"]
         self.assertIsNone(field["default"])
         self.assertIn("明示", field["description"])
-        self.assertIn("推測しない", field["x-do_not"])
+        # 後日案内と区別するものは禁止事項として x-do_not だけに書く
+        self.assertNotIn("見つからないだけ", field["description"])
+        self.assertNotIn("随時", field["description"])
+        self.assertIn("見つからないだけで後日案内と推測しない", field["x-do_not"])
         self.assertIn("随時", field["x-do_not"])
         self.assertEqual(schema["$defs"]["AnnouncedLater"]["properties"]["retrieval"],
                          schema["$defs"]["DateMetricRecord"]["properties"]["retrieval"])

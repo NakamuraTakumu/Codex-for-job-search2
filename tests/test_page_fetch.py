@@ -336,6 +336,64 @@ class PageFetchTests(unittest.TestCase):
         self.assertEqual(result["origin"], "manual")
         self.assertIn("browser rendering failed", result["live_error"])
 
+    def test_render_request_renders_html_with_static_text(self):
+        body = b"<html><body><p>Rendered salary</p></body></html>"
+        render = self.mocks[-1]
+        render.return_value = (body, "Rendered salary", URL)
+        self.run.side_effect = self.curl(body=b"<title>Job page</title><script>app</script>")
+        with patch.object(pf, "_robots_allowed", return_value=True):
+            result = json.loads(pf.fetch_page(URL, render=True))
+        self.assertTrue(result["ok"])
+        render.assert_called_once_with(URL)
+        self.assertTrue(result["browser_rendered"])
+        self.assertEqual(Path(result["text_path"]).read_text(), "Rendered salary")
+
+    def test_static_text_without_render_request_is_not_rendered(self):
+        result = self.live(body=b"<title>Job page</title><script>app</script>")
+        self.assertTrue(result["ok"])
+        self.assertNotIn("browser_rendered", result)
+        self.mocks[-1].assert_not_called()
+
+    def test_render_request_never_renders_non_html(self):
+        self.run.side_effect = self.curl(body=b"plain deadline", headers={"Content-Type": "text/plain"})
+        with patch.object(pf, "_robots_allowed", return_value=True):
+            result = json.loads(pf.fetch_page(URL, render=True))
+        self.assertTrue(result["ok"])
+        self.mocks[-1].assert_not_called()
+
+    def test_job_render_request_upgrades_static_success(self):
+        render = self.mocks[-1]
+        render.return_value = (b"<p>Rendered salary</p>", "Rendered salary", URL)
+        self.run.side_effect = self.curl(body=b"<title>Job page</title><script>app</script>")
+        with patch.object(pf, "_robots_allowed", return_value=None):
+            job = pf.JobPageFetcher()
+            static = json.loads(job.fetch_page(URL))
+            rendered = json.loads(job.fetch_page(URL, render=True))
+            again = json.loads(job.fetch_page(URL))
+            rendered_again = json.loads(job.fetch_page(URL, render=True))
+        self.assertNotIn("browser_rendered", static)
+        self.assertTrue(rendered["browser_rendered"])
+        self.assertNotEqual(static["snapshot_id"], rendered["snapshot_id"])
+        self.assertEqual(again, rendered)
+        self.assertEqual(rendered_again, rendered)
+        render.assert_called_once_with(URL)
+
+    def test_job_failed_render_request_keeps_earlier_snapshot(self):
+        path = Path(self.temp.name) / "saved.txt"
+        path.write_text("Saved salary")
+        pf.import_snapshot(URL, path, STAMP)
+        self.mocks[-1].side_effect = ValueError("browser rendering failed")
+        self.run.side_effect = self.curl(body=b"<title>Job page</title><script>app</script>")
+        with patch.object(pf, "_robots_allowed", return_value=None):
+            job = pf.JobPageFetcher()
+            static = json.loads(job.fetch_page(URL))
+            failed = json.loads(job.fetch_page(URL, render=True))
+            again = json.loads(job.fetch_page(URL))
+        self.assertEqual(static["origin"], "host")
+        self.assertEqual({k: v for k, v in failed.items() if k != "render_error"}, static)
+        self.assertIn("browser rendering failed", failed["render_error"])
+        self.assertEqual(again, static)
+
     def test_plain_empty_never_renders(self):
         self.assertFalse(self.live(body=b"", headers={"Content-Type": "text/plain"})["ok"])
         self.mocks[-1].assert_not_called()

@@ -80,6 +80,28 @@ def validate_date_retrieval(recruitment_case, *, fetched_urls=(), log_path=None)
                                          "and requested_url/final_url exactly; never invent host_fetch metadata.")
 
 
+def judgment_record_error(metric, path: str, *, missing_hint: str = "", exactly_one: bool = False,
+                          empty_hint: str = "") -> str | None:
+    """Diagnostic for a judgment/summary field (JUDGMENT_RECORD_RULE in schemas/common_models.py), or None.
+
+    The evidence of such a field is merged into one record. The models keep the newer fields optional
+    so that existing data still loads; new output must contain them, so this check requires them.
+    ``exactly_one`` also rejects Missing (0 records); otherwise 0 or 1 record is accepted.
+    """
+    if metric is None:
+        return f"{path} is missing: new output must include this field." + (f" {missing_hint}" if missing_hint else "")
+    count = len(metric.records)
+    limit = "exactly one" if exactly_one else "at most one"
+    if count > 1:
+        fix = ("merge the judgment into one record, with the main basis in source "
+               "and the URLs of the other sources in note")
+    elif count == 0 and exactly_one:
+        fix = "write one record with the main basis in source"
+    else:
+        return None
+    return f"{path} must have {limit} record (got {count}): {fix}" + (f"; {empty_hint}" if empty_hint else "")
+
+
 def fail(message: str) -> int:
     print(message, file=sys.stderr)
     return 1

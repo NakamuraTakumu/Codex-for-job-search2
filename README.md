@@ -177,6 +177,12 @@ REPORT_ACCESS_PASSWORD='合言葉' python3 scripts/build_viewer.py
 
 公開するときは、`REPORT_ACCESS_PASSWORD` を設定して `python3 scripts/publish_viewer.py` を実行します。暗号化版を生成し、`gh-pages` ブランチの `index.html` としてコミットします。公開は `git push origin gh-pages` で行います。
 
+フロントエンドは `viewer/` にあります。`scripts/build_viewer.py` はデータを組み立て、これらを読み込んで1枚の HTML（外部 CDN なしのオフライン単一ファイル）にまとめます。
+
+- `viewer/template.html`: ページの骨組み（Top Bar・ツールバー・表・右パネル・凡例・使い方ダイアログ）
+- `viewer/styles.css` / `viewer/app.js`: デザイン（ライト・ダーク）と表示の処理
+- `viewer/lock.html` / `viewer/lock.css` / `viewer/decrypt.js`: 暗号化版だけに入る合言葉の画面と復号
+
 1回のビルドで同じデータから2種類の HTML を出力します。
 
 - `--plain-output`（標準 `tmp/viewer/index.html`）: 暗号化なしでデータを埋め込んだローカル確認用。合言葉の入力なしですぐ開き、`python3 -m http.server` などの通常の HTTP で見られます。毎回生成します。`tmp/` は `.gitignore` 済みで、平文はここにだけ置きます。
